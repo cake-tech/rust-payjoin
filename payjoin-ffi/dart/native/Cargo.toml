@@ -27,3 +27,11 @@ yoke-derive = "=0.8.2"
 
 [package.metadata.cargo-machete]
 ignored = ["yoke-derive"]
+
+# rustc's post-link strip leaves the Mach-O __LINKEDIT string pool 4-byte
+# aligned on Apple targets, and dyld on macOS 27 rejects the resulting dylib
+# with "mis-aligned LINKEDIT string pool". Fixed in rustc 1.98; the 1.85.1
+# toolchain in rust-toolchain.toml still needs the symbol table left alone.
+# See rust-lang/rust#157750.
+[profile.release]
+strip = "none"

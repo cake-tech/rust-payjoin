@@ -70,6 +70,15 @@ void main(List<String> args) async {
     );
     final isWorkspaceBuild = mode == 'workspace';
 
+    // A repository checkout cannot ship the generated bindings: lib/payjoin.dart
+    // is git-ignored and only the published archive carries it. The workspace
+    // build therefore regenerates it from the library it just compiled, so a
+    // local `path:` consumer never has to run scripts/generate_bindings.sh and
+    // never picks up bindings stale relative to the checkout.
+    final bindings = File.fromUri(
+      input.packageRoot.resolve('lib/payjoin.dart'),
+    );
+
     await RustBuilder(
       assetName: _assetName,
       features: isWorkspaceBuild ? const ['_test-utils'] : const [],
@@ -93,5 +102,88 @@ void main(List<String> args) async {
         'CARGO_ENCODED_RUSTFLAGS': rustFlags,
       },
     ).run(input: input, output: output);
+    if (isWorkspaceBuild) {
+      final library = output.build().assets.code.single.file;
+      final libraryPath = library?.toFilePath();
+      if (libraryPath == null) {
+        throw BuildError(
+          message: 'payjoin: the Rust build emitted no library for bindings',
+        );
+      }
+      await _generateBindings(
+        root: input.packageRoot.toFilePath(),
+        library: libraryPath,
+        bindings: bindings,
+        environment: environment,
+        features: const ['dart', '_test-utils'],
+      );
+    }
   });
 }
+
+/// Regenerates `lib/payjoin.dart` from the freshly built library with the
+/// repository's `uniffi-bindgen` bin, so the checkout stays in sync with the
+/// Rust sources it was compiled from.
+Future<void> _generateBindings({
+  required String root,
+  required String library,
+  required File bindings,
+  required Map<String, String> environment,
+  required List<String> features,
+}) async {
+  // The bindgen binary is built into the hook's target directory, the one
+  // holding the library (`<targetDir>/<triple>/<profile>/...`), with the same
+  // features as the library so its metadata matches.
+  final targetDir = Directory(library).parent.parent.parent.path;
+  final ffidir = Directory(root).parent.parent.path;
+  final separator = Platform.pathSeparator;
+  final cargo = await Process.run(
+    'rustup',
+    [
+      'run',
+      _toolchainChannel,
+      'cargo',
+      'build',
+      '--manifest-path',
+      '$ffidir${separator}Cargo.toml',
+      '--target-dir',
+      targetDir,
+      '--features',
+      features.join(','),
+      '--bin',
+      'uniffi-bindgen',
+    ],
+    workingDirectory: ffidir,
+    environment: environment,
+  );
+  if (cargo.exitCode != 0) {
+    throw BuildError(
+      message: 'payjoin: failed to build uniffi-bindgen: ${cargo.stderr}',
+    );
+  }
+  final binary = [
+    targetDir,
+    'debug',
+    Platform.isWindows ? 'uniffi-bindgen.exe' : 'uniffi-bindgen',
+  ].join(separator);
+  final runner = await Process.run(
+    File(binary).absolute.path,
+    [
+      '--library',
+      library,
+      '--language',
+      'dart',
+      '--out-dir',
+      bindings.parent.path,
+    ],
+    workingDirectory: ffidir,
+    environment: environment,
+  );
+  if (runner.exitCode != 0) {
+    throw BuildError(
+      message: 'payjoin: failed to generate ${bindings.path}: ${runner.stderr}',
+    );
+  }
+}
+
+const _toolchainChannel = '1.85.1';

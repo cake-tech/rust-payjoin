@@ -8,7 +8,7 @@ const _assetName = 'uniffi:payjoin_ffi';
 
 void main(List<String> args) async {
   await build(args, (input, output) async {
-    final mode = input.userDefines['build'] ?? 'prebuilt';
+    final mode = input.userDefines['build'] ?? 'source';
     if (mode == 'prebuilt') {
       if (input.config.buildCodeAssets) {
         _prebuilt(input, output);
@@ -48,6 +48,12 @@ void main(List<String> args) async {
       ...?environment['CARGO_ENCODED_RUSTFLAGS']
           ?.split('\x1f')
           .where((flag) => flag.isNotEmpty),
+      if (input.config.buildCodeAssets &&
+          (input.config.code.targetOS == OS.iOS ||
+              input.config.code.targetOS == OS.macOS)) ...[
+        '-Cstrip=none',
+        '-Clink-arg=-Wl,-S',
+      ],
       for (final (from, to) in [
         (input.packageRoot.toFilePath(), '/payjoin/package'),
         (input.outputDirectory.toFilePath(), '/payjoin/output'),
